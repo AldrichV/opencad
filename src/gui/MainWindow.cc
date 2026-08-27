@@ -42,6 +42,7 @@
 #include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QInputDialog>
 #include <QKeySequence>
 #include <QLabel>
 #include <QList>
@@ -57,6 +58,8 @@
 #include <QScreen>
 #include <QSettings>  //Include QSettings for direct operations on settings arrays
 #include <QSignalMapper>
+#include <QStackedWidget>
+#include <QStyle>
 #include <QSoundEffect>
 #include <QSplitter>
 #include <QStatusBar>
@@ -123,6 +126,9 @@
 #include "gui/Dock.h"
 #include "gui/ai/AIDock.h"
 #include "gui/Editor.h"
+#include "gui/FeatureManagerDock.h"
+#include "gui/PropertyManagerDock.h"
+#include "gui/SketchEditorWidget.h"
 #include "gui/Export3mfDialog.h"
 #include "gui/ExportPdfDialog.h"
 #include "gui/ExportSvgDialog.h"
@@ -291,6 +297,8 @@ MainWindow::MainWindow(const QStringList& filenames) : rubberBandManager(this)
   setupStatusBar();
   setupAnimate();
   setupEditor(filenames);
+  setupFeatureManager();
+  setupPropertyManager();
   setupCustomizer();
   setupErrorLog();
   setupFontList();
@@ -299,6 +307,7 @@ MainWindow::MainWindow(const QStringList& filenames) : rubberBandManager(this)
   setupDocks();
 
   setup3DView();
+  setupSketchWorkbench();
   setupViewportControl();
   setupInput();
   setupPreferences();
@@ -544,6 +553,10 @@ void MainWindow::updateUndockMode(bool undockMode)
 {
   MainWindow::undockMode = undockMode;
   if (undockMode) {
+    featureManagerDock->setFeatures(featureManagerDock->features() |
+                                    QDockWidget::DockWidgetFloatable);
+    propertyManagerDock->setFeatures(propertyManagerDock->features() |
+                                     QDockWidget::DockWidgetFloatable);
     editorDock->setFeatures(editorDock->features() | QDockWidget::DockWidgetFloatable);
     consoleDock->setFeatures(consoleDock->features() | QDockWidget::DockWidgetFloatable);
     parameterDock->setFeatures(parameterDock->features() | QDockWidget::DockWidgetFloatable);
@@ -554,6 +567,18 @@ void MainWindow::updateUndockMode(bool undockMode)
     viewportControlDock->setFeatures(viewportControlDock->features() | QDockWidget::DockWidgetFloatable);
     aiDock->setFeatures(aiDock->features() | QDockWidget::DockWidgetFloatable);
   } else {
+    if (featureManagerDock->isFloating()) {
+      featureManagerDock->setFloating(false);
+    }
+    featureManagerDock->setFeatures(featureManagerDock->features() &
+                                    ~QDockWidget::DockWidgetFloatable);
+
+    if (propertyManagerDock->isFloating()) {
+      propertyManagerDock->setFloating(false);
+    }
+    propertyManagerDock->setFeatures(propertyManagerDock->features() &
+                                     ~QDockWidget::DockWidgetFloatable);
+
     if (editorDock->isFloating()) {
       editorDock->setFloating(false);
     }
@@ -975,6 +1000,7 @@ void MainWindow::instantiateRoot()
 
   this->rootNode.reset();
   this->tree.setRoot(nullptr);
+  currentlySelectedObject = -1;
 
   const std::filesystem::path doc(activeEditor->filepath.toStdString());
   this->tree.setDocumentPath(doc.parent_path().string());
@@ -1028,6 +1054,20 @@ void MainWindow::instantiateRoot()
     }
     LOG(" ");
     this->processEvents();
+  }
+
+  const QFileInfo documentInfo(activeEditor->filepath);
+  const QString documentName = documentInfo.fileName().isEmpty() ? _("Untitled Part")
+                                                                  : documentInfo.fileName();
+  const auto partIterator = partDocuments.find(activeEditor);
+  if (partIterator != partDocuments.end() && !partIterator->second.features().empty()) {
+    featureManagerDock->rebuildPart(partIterator->second, documentName);
+    propertyManagerDock->setPartDocument(&partIterator->second);
+    const auto selection = selectedPartFeatures.find(activeEditor);
+    if (selection != selectedPartFeatures.end()) selectPartFeature(selection->second);
+  } else {
+    featureManagerDock->rebuild(this->rootNode, documentName);
+    propertyManagerDock->setModelRoot(this->rootNode);
   }
 }
 
@@ -2285,12 +2325,13 @@ void MainWindow::setSelectionIndicatorStatus(EditorInterface *editor, int nodeIn
 void MainWindow::setSelection(int index)
 {
   assert(renderedEditor != nullptr);
-  if (currentlySelectedObject == index) return;
-
   std::deque<std::shared_ptr<const AbstractNode>> path;
   const std::shared_ptr<const AbstractNode> selected_node = rootNode->getNodeByID(index, path);
 
   if (!selected_node) return;
+  featureManagerDock->selectNode(index);
+  propertyManagerDock->selectNode(index);
+  if (currentlySelectedObject == index) return;
   if (!selected_node->modinst || selected_node->modinst->location().isNone()) {
     return;
   }
@@ -3145,6 +3186,11 @@ QString MainWindow::getDockBaseName(const QString& title) const
 
 void MainWindow::onTabManagerAboutToCloseEditor(EditorInterface *closingEditor)
 {
+  if (closingEditor == activeEditor) {
+    editedSketchFeature.reset();
+    if (featureManagerDock) featureManagerDock->clearModel();
+    if (propertyManagerDock) propertyManagerDock->setPartDocument(nullptr);
+  }
   // This slots is in charge of closing properly the preview when the
   // associated editor is about to close.
   if (closingEditor == renderedEditor) {
@@ -3168,6 +3214,8 @@ void MainWindow::onTabManagerAboutToCloseEditor(EditorInterface *closingEditor)
     this->tree.setRoot(nullptr);
     this->qglview->update();
   }
+  partDocuments.erase(closingEditor);
+  selectedPartFeatures.erase(closingEditor);
 }
 
 void MainWindow::onTabManagerEditorContentReloaded(EditorInterface *reloadedEditor)
@@ -3208,6 +3256,25 @@ void MainWindow::onTabManagerEditorChanged(EditorInterface *newEditor)
   fontListDock->setNameSuffix(name);
   colorListDock->setNameSuffix(name);
   viewportControlDock->setNameSuffix(name);
+
+  if (featureManagerDock && propertyManagerDock) {
+    const auto partIterator = partDocuments.find(newEditor);
+    if (partIterator != partDocuments.end() && !partIterator->second.features().empty()) {
+      refreshPartManagers();
+    } else if (newEditor == renderedEditor && rootNode) {
+      const QFileInfo documentInfo(newEditor->filepath);
+      featureManagerDock->rebuild(rootNode, documentInfo.fileName().isEmpty()
+                                              ? _("Untitled Part")
+                                              : documentInfo.fileName());
+      propertyManagerDock->setModelRoot(rootNode);
+    } else {
+      featureManagerDock->clearModel();
+      propertyManagerDock->setModelRoot(nullptr);
+      if (partActionBossExtrude) partActionBossExtrude->setEnabled(false);
+      if (partActionCutExtrude) partActionCutExtrude->setEnabled(false);
+      if (partActionSuppress) partActionSuppress->setEnabled(false);
+    }
+  }
 
   // If there is no renderedEditor we request for a new preview if the
   // auto-reload is enabled.
@@ -3762,6 +3829,363 @@ void MainWindow::setupInput()
 /**
  Set up glocal Dock widget handling.
  */
+void MainWindow::setupFeatureManager()
+{
+  featureManagerDock = new FeatureManagerDock(this);
+  addDockWidget(Qt::LeftDockWidgetArea, featureManagerDock);
+  splitDockWidget(featureManagerDock, editorDock, Qt::Vertical);
+  connect(featureManagerDock, &FeatureManagerDock::nodeActivated, this, &MainWindow::setSelection);
+  connect(featureManagerDock, &FeatureManagerDock::partFeatureActivated, this,
+          &MainWindow::selectPartFeature);
+}
+
+void MainWindow::setupPropertyManager()
+{
+  propertyManagerDock = new PropertyManagerDock(this);
+  addDockWidget(Qt::LeftDockWidgetArea, propertyManagerDock);
+  tabifyDockWidget(featureManagerDock, propertyManagerDock);
+  featureManagerDock->raise();
+  connect(propertyManagerDock, &PropertyManagerDock::editDefinitionRequested, this,
+          &MainWindow::setSelection);
+  connect(propertyManagerDock, &PropertyManagerDock::editPartFeatureRequested, this,
+          &MainWindow::editPartFeature);
+}
+
+void MainWindow::setupSketchWorkbench()
+{
+  const int viewIndex = verticalLayout_3->indexOf(qglview);
+  verticalLayout_3->removeWidget(qglview);
+  workspaceStack = new QStackedWidget(mainWidget);
+  workspaceStack->setObjectName("solidworksWorkspaceStack");
+  qglview->setParent(workspaceStack);
+  workspaceStack->addWidget(qglview);
+  sketchEditorWidget = new SketchEditorWidget(workspaceStack);
+  workspaceStack->addWidget(sketchEditorWidget);
+  verticalLayout_3->insertWidget(viewIndex, workspaceStack, 1);
+
+  sketchActionCreate = new QAction(_("Create Sketch"), this);
+  sketchActionCreate->setObjectName("sketchActionCreate");
+  sketchActionCreate->setShortcut(QKeySequence("Ctrl+Shift+S"));
+  sketchActionFinish = new QAction(_("Finish Sketch"), this);
+  sketchActionFinish->setObjectName("sketchActionFinish");
+  sketchActionCancel = new QAction(_("Cancel Sketch"), this);
+  sketchActionCancel->setObjectName("sketchActionCancel");
+  sketchActionSelect = new QAction(_("Select"), this);
+  sketchActionSelect->setObjectName("sketchActionSelect");
+  sketchActionSelect->setCheckable(true);
+  sketchActionLine = new QAction(_("Line"), this);
+  sketchActionLine->setObjectName("sketchActionLine");
+  sketchActionLine->setCheckable(true);
+  sketchActionRectangle = new QAction(_("Rectangle"), this);
+  sketchActionRectangle->setObjectName("sketchActionRectangle");
+  sketchActionRectangle->setCheckable(true);
+  sketchActionCircle = new QAction(_("Circle"), this);
+  sketchActionCircle->setObjectName("sketchActionCircle");
+  sketchActionCircle->setCheckable(true);
+  sketchActionDimension = new QAction(_("Smart Dimension"), this);
+  sketchActionDimension->setObjectName("sketchActionDimension");
+  sketchActionFix = new QAction(_("Fix"), this);
+  sketchActionFix->setObjectName("sketchActionFix");
+  partActionBossExtrude = new QAction(_("Extruded Boss/Base"), this);
+  partActionBossExtrude->setObjectName("partActionBossExtrude");
+  partActionCutExtrude = new QAction(_("Extruded Cut"), this);
+  partActionCutExtrude->setObjectName("partActionCutExtrude");
+  partActionSuppress = new QAction(_("Suppress"), this);
+  partActionSuppress->setObjectName("partActionSuppress");
+
+  sketchActionCreate->setIcon(style()->standardIcon(QStyle::SP_FileDialogNewFolder));
+  sketchActionFinish->setIcon(style()->standardIcon(QStyle::SP_DialogApplyButton));
+  sketchActionCancel->setIcon(style()->standardIcon(QStyle::SP_DialogCancelButton));
+  sketchActionSelect->setIcon(style()->standardIcon(QStyle::SP_ArrowForward));
+  sketchActionLine->setIcon(style()->standardIcon(QStyle::SP_FileIcon));
+  sketchActionRectangle->setIcon(style()->standardIcon(QStyle::SP_DirIcon));
+  sketchActionCircle->setIcon(style()->standardIcon(QStyle::SP_DriveCDIcon));
+  sketchActionDimension->setIcon(style()->standardIcon(QStyle::SP_FileDialogDetailedView));
+  sketchActionFix->setIcon(style()->standardIcon(QStyle::SP_DialogSaveButton));
+  partActionBossExtrude->setIcon(style()->standardIcon(QStyle::SP_ArrowUp));
+  partActionCutExtrude->setIcon(style()->standardIcon(QStyle::SP_ArrowDown));
+  partActionSuppress->setIcon(style()->standardIcon(QStyle::SP_BrowserStop));
+
+  auto *toolGroup = new QActionGroup(this);
+  toolGroup->setExclusive(true);
+  toolGroup->addAction(sketchActionSelect);
+  toolGroup->addAction(sketchActionLine);
+  toolGroup->addAction(sketchActionRectangle);
+  toolGroup->addAction(sketchActionCircle);
+  sketchActionLine->setChecked(true);
+
+  const QList<QAction *> sketchActions{sketchActionCreate, sketchActionFinish, sketchActionCancel,
+                                       sketchActionSelect, sketchActionLine, sketchActionRectangle,
+                                       sketchActionCircle, sketchActionDimension, sketchActionFix,
+                                       partActionBossExtrude, partActionCutExtrude,
+                                       partActionSuppress};
+  menu_Design->insertActions(designActionAutoReload, sketchActions);
+  menu_Design->insertSeparator(designActionAutoReload);
+  viewerToolBar->insertActions(viewerToolBar->actions().front(), sketchActions);
+  viewerToolBar->insertSeparator(viewerToolBar->actions().at(sketchActions.size()));
+
+  connect(sketchActionCreate, &QAction::triggered, this, &MainWindow::enterSketchMode);
+  connect(sketchActionFinish, &QAction::triggered, sketchEditorWidget,
+          &SketchEditorWidget::finishSketch);
+  connect(sketchActionCancel, &QAction::triggered, this, [this]() {
+    editedSketchFeature.reset();
+    leaveSketchMode();
+  });
+  connect(sketchActionSelect, &QAction::triggered, this,
+          [this]() { sketchEditorWidget->setTool(SketchEditorWidget::Tool::Select); });
+  connect(sketchActionLine, &QAction::triggered, this,
+          [this]() { sketchEditorWidget->setTool(SketchEditorWidget::Tool::Line); });
+  connect(sketchActionRectangle, &QAction::triggered, this,
+          [this]() { sketchEditorWidget->setTool(SketchEditorWidget::Tool::Rectangle); });
+  connect(sketchActionCircle, &QAction::triggered, this,
+          [this]() { sketchEditorWidget->setTool(SketchEditorWidget::Tool::Circle); });
+  connect(sketchActionDimension, &QAction::triggered, this,
+          [this]() { sketchEditorWidget->dimensionSelected(this); });
+  connect(sketchActionFix, &QAction::triggered, sketchEditorWidget, &SketchEditorWidget::fixSelected);
+  connect(partActionBossExtrude, &QAction::triggered, this, [this]() {
+    createExtrudeFeature(OpenSCAD::Part::FeatureType::BossExtrude);
+  });
+  connect(partActionCutExtrude, &QAction::triggered, this, [this]() {
+    createExtrudeFeature(OpenSCAD::Part::FeatureType::CutExtrude);
+  });
+  connect(partActionSuppress, &QAction::triggered, this,
+          &MainWindow::togglePartFeatureSuppression);
+  connect(sketchEditorWidget, &SketchEditorWidget::toolChanged, this,
+          [this](SketchEditorWidget::Tool tool) {
+            sketchActionSelect->setChecked(tool == SketchEditorWidget::Tool::Select);
+            sketchActionLine->setChecked(tool == SketchEditorWidget::Tool::Line);
+            sketchActionRectangle->setChecked(tool == SketchEditorWidget::Tool::Rectangle);
+            sketchActionCircle->setChecked(tool == SketchEditorWidget::Tool::Circle);
+          });
+  connect(sketchEditorWidget, &SketchEditorWidget::statusChanged, this,
+          [this](const QString& status) { statusBar()->showMessage(status); });
+  connect(sketchEditorWidget, &SketchEditorWidget::profileReady, this,
+          [this](const QString&) {
+            auto candidate = activePartDocument();
+            OpenSCAD::Part::FeatureId sketchId;
+            if (editedSketchFeature) {
+              sketchId = *editedSketchFeature;
+              if (!candidate.replaceSketch(sketchId, sketchEditorWidget->document())) return;
+            } else {
+              sketchId = candidate.addSketch(sketchEditorWidget->document());
+            }
+            const auto rebuilt = candidate.rebuild();
+            if (rebuilt.status == OpenSCAD::Part::RebuildStatus::Failed) {
+              QMessageBox::warning(this, _("Rebuild Error"),
+                                   QString::fromStdString(rebuilt.errors.front().message));
+              return;
+            }
+            activePartDocument() = std::move(candidate);
+            selectedPartFeatures[activeEditor] = sketchId;
+            editedSketchFeature.reset();
+            leaveSketchMode();
+            refreshPartManagers();
+            if (updateGeneratedPartSource(activePartDocument())) designActionPreview->trigger();
+          });
+
+  leaveSketchMode();
+}
+
+void MainWindow::enterSketchMode()
+{
+  editedSketchFeature.reset();
+  sketchEditorWidget->newSketch();
+  workspaceStack->setCurrentWidget(sketchEditorWidget);
+  sketchEditorWidget->setFocus();
+  sketchActionCreate->setEnabled(false);
+  for (auto *action : {sketchActionFinish, sketchActionCancel, sketchActionSelect, sketchActionLine,
+                       sketchActionRectangle, sketchActionCircle, sketchActionDimension,
+                       sketchActionFix})
+    action->setEnabled(true);
+  partActionBossExtrude->setEnabled(false);
+  partActionCutExtrude->setEnabled(false);
+  partActionSuppress->setEnabled(false);
+}
+
+void MainWindow::leaveSketchMode()
+{
+  workspaceStack->setCurrentWidget(qglview);
+  sketchActionCreate->setEnabled(true);
+  for (auto *action : {sketchActionFinish, sketchActionCancel, sketchActionSelect, sketchActionLine,
+                       sketchActionRectangle, sketchActionCircle, sketchActionDimension,
+                       sketchActionFix})
+    action->setEnabled(false);
+  statusBar()->clearMessage();
+  refreshPartManagers();
+}
+
+OpenSCAD::Part::Document& MainWindow::activePartDocument()
+{
+  return partDocuments[activeEditor];
+}
+
+void MainWindow::refreshPartManagers()
+{
+  if (!activeEditor) return;
+  const auto partIterator = partDocuments.find(activeEditor);
+  if (partIterator == partDocuments.end() || partIterator->second.features().empty()) {
+    if (partActionBossExtrude) partActionBossExtrude->setEnabled(false);
+    if (partActionCutExtrude) partActionCutExtrude->setEnabled(false);
+    if (partActionSuppress) partActionSuppress->setEnabled(false);
+    return;
+  }
+
+  const QFileInfo documentInfo(activeEditor->filepath);
+  const QString documentName = documentInfo.fileName().isEmpty() ? _("Untitled Part")
+                                                                  : documentInfo.fileName();
+  auto& part = partIterator->second;
+  featureManagerDock->rebuildPart(part, documentName);
+  propertyManagerDock->setPartDocument(&part);
+
+  const auto selection = selectedPartFeatures.find(activeEditor);
+  if (selection == selectedPartFeatures.end()) {
+    partActionBossExtrude->setEnabled(false);
+    partActionCutExtrude->setEnabled(false);
+    partActionSuppress->setEnabled(false);
+    return;
+  }
+  selectPartFeature(selection->second);
+}
+
+bool MainWindow::updateGeneratedPartSource(const OpenSCAD::Part::Document& part)
+{
+  if (!activeEditor) return false;
+  const auto rebuilt = part.rebuild();
+  if (rebuilt.status == OpenSCAD::Part::RebuildStatus::Failed) {
+    QMessageBox::warning(this, _("Rebuild Error"),
+                         QString::fromStdString(rebuilt.errors.front().message));
+    return false;
+  }
+
+  const std::string currentSource = activeEditor->toPlainText().toStdString();
+  const std::string updatedSource =
+    OpenSCAD::Part::replaceGeneratedSourceBlock(currentSource, rebuilt.source);
+  if (updatedSource == currentSource) return false;
+  activeEditor->setPlainText(QString::fromStdString(updatedSource));
+  return true;
+}
+
+void MainWindow::createExtrudeFeature(OpenSCAD::Part::FeatureType type)
+{
+  if (!activeEditor) return;
+  const auto selection = selectedPartFeatures.find(activeEditor);
+  if (selection == selectedPartFeatures.end()) return;
+  const auto *profile = activePartDocument().feature(selection->second);
+  if (!profile || profile->type != OpenSCAD::Part::FeatureType::Sketch) {
+    statusBar()->showMessage(_("Select a sketch before creating an extrude"));
+    return;
+  }
+
+  bool accepted = false;
+  const double depth = QInputDialog::getDouble(
+    this, type == OpenSCAD::Part::FeatureType::BossExtrude ? _("Boss-Extrude") : _("Cut-Extrude"),
+    _("Depth (mm):"), 10.0, 0.000001, 1000000.0, 4, &accepted);
+  if (!accepted) return;
+
+  OpenSCAD::Part::ExtrudeParameters parameters;
+  parameters.depth = depth;
+  auto candidate = activePartDocument();
+  const auto featureId = type == OpenSCAD::Part::FeatureType::BossExtrude
+                           ? candidate.addBossExtrude(selection->second, parameters)
+                           : candidate.addCutExtrude(selection->second, parameters);
+  const auto rebuilt = candidate.rebuild();
+  if (rebuilt.status != OpenSCAD::Part::RebuildStatus::Success) {
+    QMessageBox::warning(this, _("Rebuild Error"),
+                         QString::fromStdString(rebuilt.errors.front().message));
+    return;
+  }
+
+  activePartDocument() = std::move(candidate);
+  selectedPartFeatures[activeEditor] = featureId;
+  updateGeneratedPartSource(activePartDocument());
+  refreshPartManagers();
+  designActionPreview->trigger();
+}
+
+void MainWindow::selectPartFeature(qulonglong featureIdValue)
+{
+  if (!activeEditor) return;
+  const auto featureId = static_cast<OpenSCAD::Part::FeatureId>(featureIdValue);
+  const auto *feature = activePartDocument().feature(featureId);
+  if (!feature) return;
+
+  selectedPartFeatures[activeEditor] = featureId;
+  featureManagerDock->selectPartFeature(featureId);
+  propertyManagerDock->selectPartFeature(featureId);
+  const bool isSketch = feature->type == OpenSCAD::Part::FeatureType::Sketch;
+  partActionBossExtrude->setEnabled(isSketch);
+  partActionCutExtrude->setEnabled(isSketch);
+  partActionSuppress->setEnabled(true);
+  partActionSuppress->setText(feature->suppressed ? _("Unsuppress") : _("Suppress"));
+}
+
+void MainWindow::editPartFeature(qulonglong featureIdValue)
+{
+  if (!activeEditor) return;
+  const auto featureId = static_cast<OpenSCAD::Part::FeatureId>(featureIdValue);
+  const auto *feature = activePartDocument().feature(featureId);
+  if (!feature) return;
+  selectPartFeature(featureId);
+
+  if (feature->type == OpenSCAD::Part::FeatureType::Sketch) {
+    editedSketchFeature = featureId;
+    sketchEditorWidget->setDocument(feature->sketch);
+    workspaceStack->setCurrentWidget(sketchEditorWidget);
+    sketchEditorWidget->setFocus();
+    sketchActionCreate->setEnabled(false);
+    for (auto *action : {sketchActionFinish, sketchActionCancel, sketchActionSelect, sketchActionLine,
+                         sketchActionRectangle, sketchActionCircle, sketchActionDimension,
+                         sketchActionFix})
+      action->setEnabled(true);
+    partActionBossExtrude->setEnabled(false);
+    partActionCutExtrude->setEnabled(false);
+    partActionSuppress->setEnabled(false);
+    return;
+  }
+
+  bool accepted = false;
+  const double depth = QInputDialog::getDouble(this, _("Edit Definition"), _("Depth (mm):"),
+                                                feature->extrude.depth, 0.000001, 1000000.0, 4,
+                                                &accepted);
+  if (!accepted) return;
+  auto candidate = activePartDocument();
+  auto parameters = feature->extrude;
+  parameters.depth = depth;
+  if (!candidate.setExtrudeParameters(featureId, parameters)) return;
+  const auto rebuilt = candidate.rebuild();
+  if (rebuilt.status == OpenSCAD::Part::RebuildStatus::Failed) {
+    QMessageBox::warning(this, _("Rebuild Error"),
+                         QString::fromStdString(rebuilt.errors.front().message));
+    return;
+  }
+  activePartDocument() = std::move(candidate);
+  updateGeneratedPartSource(activePartDocument());
+  refreshPartManagers();
+  designActionPreview->trigger();
+}
+
+void MainWindow::togglePartFeatureSuppression()
+{
+  if (!activeEditor) return;
+  const auto selection = selectedPartFeatures.find(activeEditor);
+  if (selection == selectedPartFeatures.end()) return;
+  const auto *feature = activePartDocument().feature(selection->second);
+  if (!feature) return;
+
+  auto candidate = activePartDocument();
+  candidate.setSuppressed(selection->second, !feature->suppressed);
+  const auto rebuilt = candidate.rebuild();
+  if (rebuilt.status == OpenSCAD::Part::RebuildStatus::Failed) {
+    QMessageBox::warning(this, _("Suppression Error"),
+                         QString::fromStdString(rebuilt.errors.front().message));
+    return;
+  }
+  activePartDocument() = std::move(candidate);
+  updateGeneratedPartSource(activePartDocument());
+  refreshPartManagers();
+  designActionPreview->trigger();
+}
+
 void MainWindow::setupDocks()
 {
   setCorner(Qt::TopLeftCorner, Qt::LeftDockWidgetArea);
@@ -3771,6 +4195,8 @@ void MainWindow::setupDocks()
 
   // clang-format off
   docks = {
+    {featureManagerDock, _("&FeatureManager")},
+    {propertyManagerDock, _("&PropertyManager")},
     {editorDock, _("&Editor")},
     {consoleDock, _("&Console")},
     {parameterDock, _("C&ustomizer")},

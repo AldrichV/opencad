@@ -10,6 +10,11 @@
 OpenSCAD is a software for creating solid 3D CAD objects. It is free software and
 available for Linux/UNIX, MS Windows and macOS.</p>
 
+> **SOLIDWORKS workbench fork:** This branch is extending OpenSCAD toward
+> verified SOLIDWORKS 2025 workflow parity. The live compatibility matrix and
+> verification requirements are tracked in
+> [doc/solidworks-compatibility.md](doc/solidworks-compatibility.md).
+
 Unlike most free software for creating 3D models (such as the famous
 application Blender), OpenSCAD focuses on the CAD aspects rather than the
 artistic aspects of 3D modeling. Thus this might be the application you are

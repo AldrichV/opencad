@@ -28,6 +28,7 @@
 #include <QWidget>
 #include <ctime>
 #include <memory>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -35,6 +36,7 @@
 #include <vector>
 
 #include "core/Context.h"
+#include "core/PartDocument.h"
 #include "core/SourceFile.h"
 #include "glview/Camera.h"
 #include "glview/Renderer.h"
@@ -53,6 +55,10 @@ class Preferences;
 class ProgressWidget;
 class ThrownTogetherRenderer;
 class AIDock;
+class FeatureManagerDock;
+class PropertyManagerDock;
+class SketchEditorWidget;
+class QStackedWidget;
 
 #include "RenderStatistic.h"
 #include "core/Tree.h"
@@ -103,6 +109,26 @@ public:
   EditorInterface *activeEditor = nullptr;
   TabManager *tabManager;
   AIDock *aiDock;
+  FeatureManagerDock *featureManagerDock{nullptr};
+  PropertyManagerDock *propertyManagerDock{nullptr};
+  SketchEditorWidget *sketchEditorWidget{nullptr};
+  QStackedWidget *workspaceStack{nullptr};
+  QAction *sketchActionCreate;
+  QAction *sketchActionFinish;
+  QAction *sketchActionCancel;
+  QAction *sketchActionSelect;
+  QAction *sketchActionLine;
+  QAction *sketchActionRectangle;
+  QAction *sketchActionCircle;
+  QAction *sketchActionDimension;
+  QAction *sketchActionFix;
+  QAction *partActionBossExtrude{nullptr};
+  QAction *partActionCutExtrude{nullptr};
+  QAction *partActionSuppress{nullptr};
+
+  std::unordered_map<EditorInterface *, OpenSCAD::Part::Document> partDocuments;
+  std::unordered_map<EditorInterface *, OpenSCAD::Part::FeatureId> selectedPartFeatures;
+  std::optional<OpenSCAD::Part::FeatureId> editedSketchFeature;
 
   std::shared_ptr<const Geometry> rootGeom;
   std::shared_ptr<Renderer> geomRenderer;
@@ -145,6 +171,18 @@ private:
   void setupConsole();
   void setupErrorLog();
   void setupEditor(const QStringList& filenames);
+  void setupFeatureManager();
+  void setupPropertyManager();
+  void setupSketchWorkbench();
+  void enterSketchMode();
+  void leaveSketchMode();
+  OpenSCAD::Part::Document& activePartDocument();
+  void refreshPartManagers();
+  bool updateGeneratedPartSource(const OpenSCAD::Part::Document& part);
+  void createExtrudeFeature(OpenSCAD::Part::FeatureType type);
+  void selectPartFeature(qulonglong featureId);
+  void editPartFeature(qulonglong featureId);
+  void togglePartFeatureSuppression();
   void setupCustomizer();
   void setupAnimate();
   void setupFontList();
