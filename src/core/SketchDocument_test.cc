@@ -113,3 +113,47 @@ TEST_CASE("Open profile is rejected for solid feature generation", "[sketch][pro
   REQUIRE_FALSE(sketch.closedProfile().has_value());
   REQUIRE_FALSE(sketch.toOpenScadPolygon().has_value());
 }
+
+TEST_CASE("Circle center and radius participate in constraint solving", "[sketch][circle]")
+{
+  Document sketch;
+  const auto center = sketch.addPoint(2.0, 3.0);
+  const auto circle = sketch.addCircle(center, 4.5);
+  sketch.addFixed(center);
+  sketch.addRadius(circle, 8.0);
+
+  const auto result = sketch.solve();
+  REQUIRE(result.status == SolveStatus::FullyConstrained);
+  REQUIRE(result.degreesOfFreedom == 0);
+  REQUIRE(sketch.circle(circle)->radius == Approx(8.0));
+  const auto source = sketch.toOpenScadProfile();
+  REQUIRE(source.has_value());
+  REQUIRE(*source == "translate([2, 3]) circle(r=8);");
+}
+
+TEST_CASE("Unconstrained circle exposes center and radius degrees of freedom", "[sketch][circle]")
+{
+  Document sketch;
+  const auto center = sketch.addPoint(0.0, 0.0);
+  sketch.addCircle(center, 5.0);
+
+  const auto result = sketch.solve();
+  REQUIRE(result.status == SolveStatus::UnderConstrained);
+  REQUIRE(result.degreesOfFreedom == 3);
+  const auto source = sketch.toOpenScadProfile();
+  REQUIRE(source.has_value());
+  REQUIRE(*source == "circle(r=5);");
+}
+
+TEST_CASE("Conflicting radius constraints roll back circle state", "[sketch][circle]")
+{
+  Document sketch;
+  const auto center = sketch.addPoint(0.0, 0.0);
+  const auto circle = sketch.addCircle(center, 4.0);
+  sketch.addRadius(circle, 5.0);
+  sketch.addRadius(circle, 7.0);
+
+  const auto result = sketch.solve();
+  REQUIRE(result.status == SolveStatus::Conflicting);
+  REQUIRE(sketch.circle(circle)->radius == Approx(4.0));
+}

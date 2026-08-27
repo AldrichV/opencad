@@ -18,11 +18,12 @@ class SketchEditorWidget : public QWidget
   Q_OBJECT
 
 public:
-  enum class Tool { Select, Line, Rectangle };
+  enum class Tool { Select, Line, Rectangle, Circle };
 
   explicit SketchEditorWidget(QWidget *parent = nullptr);
 
   void newSketch();
+  void setDocument(const OpenSCAD::Sketch::Document& document);
   void setTool(Tool tool);
   [[nodiscard]] Tool tool() const;
   [[nodiscard]] const OpenSCAD::Sketch::Document& document() const;
@@ -47,9 +48,11 @@ private:
   QPointF toScreen(const QPointF& worldPoint) const;
   std::optional<OpenSCAD::Sketch::PointId> nearbyPoint(const QPointF& worldPoint) const;
   std::optional<OpenSCAD::Sketch::LineId> nearbyLine(const QPointF& screenPoint) const;
+  std::optional<OpenSCAD::Sketch::CircleId> nearbyCircle(const QPointF& screenPoint) const;
   OpenSCAD::Sketch::PointId pointAtOrCreate(const QPointF& worldPoint);
   void addInferredLine(OpenSCAD::Sketch::PointId start, OpenSCAD::Sketch::PointId end);
   void createRectangle(const QPointF& first, const QPointF& second);
+  void createCircle(const QPointF& center, const QPointF& rim);
   void updateSolveStatus();
   void clearTransientState();
 
@@ -57,7 +60,9 @@ private:
   Tool activeTool{Tool::Select};
   std::optional<OpenSCAD::Sketch::PointId> pendingLineStart;
   std::optional<QPointF> pendingRectangleCorner;
+  std::optional<QPointF> pendingCircleCenter;
   std::optional<OpenSCAD::Sketch::LineId> selectedLine;
+  std::optional<OpenSCAD::Sketch::CircleId> selectedCircle;
   QPointF cursorWorld;
   OpenSCAD::Sketch::SolveResult lastSolve;
   double pixelsPerUnit{12.0};

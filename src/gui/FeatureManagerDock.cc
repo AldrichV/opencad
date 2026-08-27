@@ -22,6 +22,7 @@
 namespace {
 
 constexpr int NodeIndexRole = Qt::UserRole;
+constexpr int PartFeatureIdRole = Qt::UserRole + 1;
 
 QString titleCase(QString value)
 {
@@ -81,6 +82,7 @@ void FeatureManagerDock::clearModel()
   const QSignalBlocker blocker(treeWidget);
   treeWidget->clear();
   itemsByNodeId.clear();
+  itemsByPartFeatureId.clear();
   featureNameCounters.clear();
   evaluatedFeatureCount = 0;
   statusLabel->setText(tr("No evaluated model"));
@@ -89,24 +91,7 @@ void FeatureManagerDock::clearModel()
 void FeatureManagerDock::rebuild(const std::shared_ptr<AbstractNode>& root, const QString& documentName)
 {
   clearModel();
-
-  const QString partName = documentName.trimmed().isEmpty() ? tr("Untitled Part") : documentName;
-  auto *partItem = new QTreeWidgetItem(treeWidget, QStringList(partName));
-  partItem->setIcon(0, style()->standardIcon(QStyle::SP_ComputerIcon));
-  partItem->setToolTip(0, tr("Active part document"));
-
-  addReferenceItem(partItem, tr("History"), style()->standardIcon(QStyle::SP_DirIcon));
-  addReferenceItem(partItem, tr("Sensors"), style()->standardIcon(QStyle::SP_DirIcon));
-  addReferenceItem(partItem, tr("Annotations"), style()->standardIcon(QStyle::SP_DirIcon));
-  addReferenceItem(partItem, tr("Material <not specified>"),
-                   style()->standardIcon(QStyle::SP_FileDialogInfoView));
-
-  auto *referenceGeometry = addReferenceItem(partItem, tr("Reference Geometry"),
-                                             style()->standardIcon(QStyle::SP_DirIcon));
-  addReferenceItem(referenceGeometry, tr("Front Plane"), style()->standardIcon(QStyle::SP_FileIcon));
-  addReferenceItem(referenceGeometry, tr("Top Plane"), style()->standardIcon(QStyle::SP_FileIcon));
-  addReferenceItem(referenceGeometry, tr("Right Plane"), style()->standardIcon(QStyle::SP_FileIcon));
-  addReferenceItem(referenceGeometry, tr("Origin"), style()->standardIcon(QStyle::SP_DialogResetButton));
+  auto *partItem = createPartRoot(documentName);
 
   if (root && root->name() == "root") {
     for (const auto& child : root->getChildren()) {
@@ -118,8 +103,60 @@ void FeatureManagerDock::rebuild(const std::shared_ptr<AbstractNode>& root, cons
   }
 
   partItem->setExpanded(true);
-  referenceGeometry->setExpanded(false);
   statusLabel->setText(tr("%1 evaluated feature(s)").arg(evaluatedFeatureCount));
+  applyFilter(filterEdit->text());
+}
+
+QTreeWidgetItem *FeatureManagerDock::createPartRoot(const QString& documentName)
+{
+  const QString partName = documentName.trimmed().isEmpty() ? tr("Untitled Part") : documentName;
+  auto *partItem = new QTreeWidgetItem(treeWidget, QStringList(partName));
+  partItem->setIcon(0, style()->standardIcon(QStyle::SP_ComputerIcon));
+  partItem->setToolTip(0, tr("Active part document"));
+
+  // Order captured from a new SOLIDWORKS 2025 SP5 part (33.5.0) through
+  // IModelDoc2::FirstFeature after creating Sketch1 and Boss-Extrude1.
+  addReferenceItem(partItem, tr("Comments"), style()->standardIcon(QStyle::SP_DirIcon));
+  addReferenceItem(partItem, tr("Favorites"), style()->standardIcon(QStyle::SP_DirIcon));
+  addReferenceItem(partItem, tr("History"), style()->standardIcon(QStyle::SP_DirIcon));
+  addReferenceItem(partItem, tr("Selection Sets"), style()->standardIcon(QStyle::SP_DirIcon));
+  addReferenceItem(partItem, tr("Sensors"), style()->standardIcon(QStyle::SP_DirIcon));
+  addReferenceItem(partItem, tr("Design Binder"), style()->standardIcon(QStyle::SP_DirIcon));
+  addReferenceItem(partItem, tr("Annotations"), style()->standardIcon(QStyle::SP_DirIcon));
+  addReferenceItem(partItem, tr("Surface Bodies"), style()->standardIcon(QStyle::SP_DirIcon));
+  addReferenceItem(partItem, tr("Solid Bodies"), style()->standardIcon(QStyle::SP_DirIcon));
+  addReferenceItem(partItem, tr("Lights and Cameras"), style()->standardIcon(QStyle::SP_DirIcon));
+  addReferenceItem(partItem, tr("Markups"), style()->standardIcon(QStyle::SP_DirIcon));
+  addReferenceItem(partItem, tr("Equations"), style()->standardIcon(QStyle::SP_DirIcon));
+  addReferenceItem(partItem, tr("Material <not specified>"),
+                   style()->standardIcon(QStyle::SP_FileDialogInfoView));
+  addReferenceItem(partItem, tr("Front Plane"), style()->standardIcon(QStyle::SP_FileIcon));
+  addReferenceItem(partItem, tr("Top Plane"), style()->standardIcon(QStyle::SP_FileIcon));
+  addReferenceItem(partItem, tr("Right Plane"), style()->standardIcon(QStyle::SP_FileIcon));
+  addReferenceItem(partItem, tr("Origin"), style()->standardIcon(QStyle::SP_DialogResetButton));
+  return partItem;
+}
+
+void FeatureManagerDock::rebuildPart(const OpenSCAD::Part::Document& part,
+                                     const QString& documentName)
+{
+  clearModel();
+  auto *partItem = createPartRoot(documentName);
+  for (const auto& feature : part.features()) {
+    auto *item = new QTreeWidgetItem(partItem, QStringList(QString::fromStdString(feature.name)));
+    item->setData(0, PartFeatureIdRole, QVariant::fromValue<qulonglong>(feature.id));
+    item->setIcon(0, style()->standardIcon(feature.type == OpenSCAD::Part::FeatureType::Sketch
+                                             ? QStyle::SP_FileIcon
+                                             : QStyle::SP_DirIcon));
+    if (feature.suppressed) {
+      item->setForeground(0, QBrush(QColor(145, 145, 145)));
+      item->setToolTip(0, tr("Suppressed feature"));
+    }
+    itemsByPartFeatureId.insert(feature.id, item);
+    ++evaluatedFeatureCount;
+  }
+  partItem->setExpanded(true);
+  statusLabel->setText(tr("%1 parametric feature(s)").arg(evaluatedFeatureCount));
   applyFilter(filterEdit->text());
 }
 
@@ -179,7 +216,12 @@ void FeatureManagerDock::onItemClicked(QTreeWidgetItem *item, int)
 {
   if (!item) return;
   const QVariant nodeIndex = item->data(0, NodeIndexRole);
-  if (nodeIndex.isValid()) emit nodeActivated(nodeIndex.toInt());
+  if (nodeIndex.isValid()) {
+    emit nodeActivated(nodeIndex.toInt());
+    return;
+  }
+  const QVariant partFeatureId = item->data(0, PartFeatureIdRole);
+  if (partFeatureId.isValid()) emit partFeatureActivated(partFeatureId.toULongLong());
 }
 
 void FeatureManagerDock::selectNode(int nodeIndex)
@@ -191,11 +233,27 @@ void FeatureManagerDock::selectNode(int nodeIndex)
   treeWidget->scrollToItem(item, QAbstractItemView::PositionAtCenter);
 }
 
+void FeatureManagerDock::selectPartFeature(OpenSCAD::Part::FeatureId featureId)
+{
+  auto *item = itemsByPartFeatureId.value(featureId, nullptr);
+  if (!item) return;
+  const QSignalBlocker blocker(treeWidget);
+  treeWidget->setCurrentItem(item);
+  treeWidget->scrollToItem(item, QAbstractItemView::PositionAtCenter);
+}
+
 void FeatureManagerDock::activateNode(int nodeIndex)
 {
   if (!itemsByNodeId.contains(nodeIndex)) return;
   selectNode(nodeIndex);
   emit nodeActivated(nodeIndex);
+}
+
+void FeatureManagerDock::activatePartFeature(OpenSCAD::Part::FeatureId featureId)
+{
+  if (!itemsByPartFeatureId.contains(featureId)) return;
+  selectPartFeature(featureId);
+  emit partFeatureActivated(featureId);
 }
 
 void FeatureManagerDock::applyFilter(const QString& text)

@@ -24,20 +24,29 @@ int constraintRowCount(const Constraint& constraint)
            : 1;
 }
 
-void setCoordinate(std::vector<Point>& points, const Eigen::VectorXd& values)
+void setCoordinate(std::vector<Point>& points, std::vector<Circle>& circles,
+                   const Eigen::VectorXd& values)
 {
   for (std::size_t i = 0; i < points.size(); ++i) {
     points[i].x = values[static_cast<Eigen::Index>(i * 2)];
     points[i].y = values[static_cast<Eigen::Index>(i * 2 + 1)];
   }
+  const Eigen::Index circleOffset = static_cast<Eigen::Index>(points.size() * 2);
+  for (std::size_t i = 0; i < circles.size(); ++i) {
+    circles[i].radius = values[circleOffset + static_cast<Eigen::Index>(i)];
+  }
 }
 
-Eigen::VectorXd coordinates(const std::vector<Point>& points)
+Eigen::VectorXd coordinates(const std::vector<Point>& points, const std::vector<Circle>& circles)
 {
-  Eigen::VectorXd result(static_cast<Eigen::Index>(points.size() * 2));
+  Eigen::VectorXd result(static_cast<Eigen::Index>(points.size() * 2 + circles.size()));
   for (std::size_t i = 0; i < points.size(); ++i) {
     result[static_cast<Eigen::Index>(i * 2)] = points[i].x;
     result[static_cast<Eigen::Index>(i * 2 + 1)] = points[i].y;
+  }
+  const Eigen::Index circleOffset = static_cast<Eigen::Index>(points.size() * 2);
+  for (std::size_t i = 0; i < circles.size(); ++i) {
+    result[circleOffset + static_cast<Eigen::Index>(i)] = circles[i].radius;
   }
   return result;
 }
@@ -49,13 +58,15 @@ struct ConstraintSystem
 };
 
 ConstraintSystem evaluateSystem(const std::vector<Point>& points,
+                                const std::vector<Circle>& circles,
                                 const std::vector<Constraint>& constraints)
 {
   int rowCount = 0;
   for (const auto& constraint : constraints) rowCount += constraintRowCount(constraint);
 
   ConstraintSystem system{Eigen::VectorXd::Zero(rowCount),
-                          Eigen::MatrixXd::Zero(rowCount, static_cast<Eigen::Index>(points.size() * 2))};
+                          Eigen::MatrixXd::Zero(
+                            rowCount, static_cast<Eigen::Index>(points.size() * 2 + circles.size()))};
   int row = 0;
 
   for (const auto& constraint : constraints) {
@@ -123,6 +134,13 @@ ConstraintSystem evaluateSystem(const std::vector<Point>& points,
       system.jacobian(row, secondY) = 1.0;
       ++row;
       break;
+    case ConstraintType::Radius: {
+      const Circle& circle = circles.at(constraint.circle);
+      system.residual[row] = circle.radius - constraint.value;
+      system.jacobian(row, static_cast<Eigen::Index>(points.size() * 2 + constraint.circle)) = 1.0;
+      ++row;
+      break;
+    }
     case ConstraintType::Fixed:
       system.residual[row] = first.x - constraint.fixedX;
       system.jacobian(row, firstX) = 1.0;
@@ -160,6 +178,16 @@ LineId Document::addLine(PointId start, PointId end)
   return id;
 }
 
+CircleId Document::addCircle(PointId center, double radius)
+{
+  requirePoint(center);
+  if (!std::isfinite(radius) || radius <= 0.0)
+    throw std::invalid_argument("A sketch circle requires a positive finite radius");
+  const CircleId id = circleData.size();
+  circleData.push_back({id, center, radius});
+  return id;
+}
+
 ConstraintId Document::addCoincident(PointId first, PointId second)
 {
   return addBinaryConstraint(ConstraintType::Coincident, first, second);
@@ -189,6 +217,18 @@ ConstraintId Document::addHorizontalDistance(PointId first, PointId second, doub
 ConstraintId Document::addVerticalDistance(PointId first, PointId second, double distance)
 {
   return addBinaryConstraint(ConstraintType::VerticalDistance, first, second, distance);
+}
+
+ConstraintId Document::addRadius(CircleId circleId, double radius)
+{
+  requireCircle(circleId);
+  if (!std::isfinite(radius) || radius <= 0.0)
+    throw std::invalid_argument("Radius constraints require a positive finite value");
+  const ConstraintId id = constraintData.size();
+  const PointId center = circleData[circleId].center;
+  constraintData.push_back(
+    {id, ConstraintType::Radius, center, center, radius, 0.0, 0.0, true, circleId});
+  return id;
 }
 
 ConstraintId Document::addFixed(PointId pointId)
@@ -226,6 +266,11 @@ const std::vector<Line>& Document::lines() const
   return lineData;
 }
 
+const std::vector<Circle>& Document::circles() const
+{
+  return circleData;
+}
+
 const std::vector<Constraint>& Document::constraints() const
 {
   return constraintData;
@@ -236,6 +281,11 @@ const Point *Document::point(PointId id) const
   return id < pointData.size() ? &pointData[id] : nullptr;
 }
 
+const Circle *Document::circle(CircleId id) const
+{
+  return id < circleData.size() ? &circleData[id] : nullptr;
+}
+
 SolveResult Document::solve(int maximumIterations, double tolerance)
 {
   if (pointData.empty()) return {};
@@ -243,12 +293,13 @@ SolveResult Document::solve(int maximumIterations, double tolerance)
   if (tolerance <= 0.0) throw std::invalid_argument("Solver tolerance must be positive");
 
   const std::vector<Point> originalPoints = pointData;
-  Eigen::VectorXd values = coordinates(pointData);
+  const std::vector<Circle> originalCircles = circleData;
+  Eigen::VectorXd values = coordinates(pointData, circleData);
   int iterations = 0;
 
   for (; iterations < maximumIterations; ++iterations) {
-    setCoordinate(pointData, values);
-    const ConstraintSystem system = evaluateSystem(pointData, constraintData);
+    setCoordinate(pointData, circleData, values);
+    const ConstraintSystem system = evaluateSystem(pointData, circleData, constraintData);
     if (maximumResidual(system.residual) <= tolerance) break;
     if (system.residual.size() == 0) break;
 
@@ -260,13 +311,14 @@ SolveResult Document::solve(int maximumIterations, double tolerance)
     if (step.cwiseAbs().maxCoeff() <= tolerance * 0.1) break;
   }
 
-  setCoordinate(pointData, values);
-  const ConstraintSystem finalSystem = evaluateSystem(pointData, constraintData);
+  setCoordinate(pointData, circleData, values);
+  const ConstraintSystem finalSystem = evaluateSystem(pointData, circleData, constraintData);
   const double residual = maximumResidual(finalSystem.residual);
   const int rank = finalSystem.jacobian.rows() == 0
                      ? 0
                      : Eigen::FullPivLU<Eigen::MatrixXd>(finalSystem.jacobian).rank();
-  const int degreesOfFreedom = std::max(0, static_cast<int>(pointData.size() * 2) - rank);
+  const int degreesOfFreedom =
+    std::max(0, static_cast<int>(pointData.size() * 2 + circleData.size()) - rank);
 
   SolveResult result;
   result.iterations = iterations;
@@ -274,6 +326,7 @@ SolveResult Document::solve(int maximumIterations, double tolerance)
   result.maximumResidual = residual;
   if (residual > tolerance) {
     pointData = originalPoints;
+    circleData = originalCircles;
     result.status = SolveStatus::Conflicting;
   } else {
     result.status = degreesOfFreedom == 0 ? SolveStatus::FullyConstrained
@@ -330,6 +383,22 @@ std::optional<std::string> Document::toOpenScadPolygon(int precision) const
   return output.str();
 }
 
+std::optional<std::string> Document::toOpenScadProfile(int precision) const
+{
+  if (circleData.size() == 1 && lineData.empty()) {
+    const Circle& circleValue = circleData.front();
+    const Point& center = pointData.at(circleValue.center);
+    std::ostringstream output;
+    output << std::setprecision(precision);
+    if (std::abs(center.x) > 1e-12 || std::abs(center.y) > 1e-12)
+      output << "translate([" << center.x << ", " << center.y << "]) ";
+    output << "circle(r=" << circleValue.radius << ");";
+    return output.str();
+  }
+  if (circleData.empty()) return toOpenScadPolygon(precision);
+  return std::nullopt;
+}
+
 ConstraintId Document::addBinaryConstraint(ConstraintType type, PointId first, PointId second,
                                            double value)
 {
@@ -344,6 +413,11 @@ ConstraintId Document::addBinaryConstraint(ConstraintType type, PointId first, P
 void Document::requirePoint(PointId id) const
 {
   if (id >= pointData.size()) throw std::out_of_range("Sketch point identifier is invalid");
+}
+
+void Document::requireCircle(CircleId id) const
+{
+  if (id >= circleData.size()) throw std::out_of_range("Sketch circle identifier is invalid");
 }
 
 }  // namespace OpenSCAD::Sketch

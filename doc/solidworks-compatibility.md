@@ -24,7 +24,7 @@ round-trip coverage, and geometry/UI golden tests.
 | FeatureManager | Ordered feature history, reference geometry, selection, rebuild state, suppression | foundation | Tree mirrors document model; bidirectional selection; rebuild/suppress tests |
 | PropertyManager | Command-specific parameters, preview, accept/cancel | foundation | Selection/source binding tests; parameter round-trip and cancel/undo tests |
 | Sketcher | 2D/3D sketches, inference, relations, dimensions, fully-defined state | foundation | Constraint-solver corpus and interaction recordings |
-| Part features | Extrude, revolve, sweep, loft, cuts, fillet, chamfer, shell, draft, ribs, patterns, mirror, combine | not-started | Parametric edit/rebuild and geometry golden tests |
+| Part features | Extrude, revolve, sweep, loft, cuts, fillet, chamfer, shell, draft, ribs, patterns, mirror, combine | foundation | Parametric edit/rebuild and geometry golden tests |
 | Reference geometry | Planes, axes, points, coordinate systems | foundation | Creation/edit/dependency tests |
 | Direct editing | Move face, delete face, replace face, flex, deform | not-started | Geometry and selection regression suite |
 | Multibody parts | Bodies, folders, boolean operations, save bodies | not-started | Body identity and feature-history tests |
@@ -55,6 +55,12 @@ of truth. It adds:
    when a node is selected from the viewport.
 5. GUI tests for evaluated-tree reflection and node activation.
 
+The default part folders and reference geometry now follow the sequence
+measured from installed SOLIDWORKS 2025 SP5 through its automation API. The
+captured rectangle/Boss-Extrude baseline is stored in
+`doc/solidworks-baselines/part-rectangle-boss-extrude.json`, and a GUI
+regression test locks the manager tree to that ordering.
+
 The next FeatureManager increments are chronological feature ordering,
 suppression/rebuild states, drag-to-rollback, rename persistence, context
 commands, and a document model that is no longer regenerated solely from text.
@@ -82,12 +88,46 @@ dimensions, transactional rollback, and open/closed profile handling.
 The interactive sketch workbench now replaces the 3D viewport while editing and
 adds line chaining with endpoint snapping, horizontal/vertical inference,
 rectangle creation, selection, Smart Dimension, Fix, constraint-state feedback,
-and transactional accept/cancel. Finishing a single closed profile inserts its
-generated polygon into the active OpenSCAD document and returns to the 3D view.
+and transactional accept/cancel. Finishing a supported closed profile commits a
+persistent Sketch feature to the active part history and returns to the 3D view.
 
-The next sketch increment adds arcs, circles, trim/extend, relation glyphs,
-dragging with live solve, construction geometry, multiple contours, plane
-orientation, and sketch persistence independent of generated source.
+Native circles now participate in the same constraint solve rather than being
+flattened to polygon points. Center coordinates and radius contribute degrees of
+freedom; Radius and Fix relations can fully define the circle; Smart Dimension
+edits radius; and circular profiles rebuild directly through part extrudes.
+
+The next sketch increment adds arcs, trim/extend, relation glyphs, dragging with
+live solve, construction geometry, multiple contours, and plane orientation.
+
+## Fourth vertical slice: ordered part features
+
+The part document adds a persistent ordered feature history independent of the
+generated source. Sketch, Boss-Extrude, and Cut-Extrude features have stable
+identities and names; extrudes reference their profile sketch and expose depth,
+blind/mid-plane end condition, and reverse direction. Rebuild applies additive
+and subtractive features in chronological order and emits deterministic
+OpenSCAD source. Suppressed sketches invalidate dependent features, suppressed
+solid features are skipped, and invalid profiles or cuts without an earlier
+body produce feature-specific rebuild errors. Catch2 tests cover parameter
+edits, suppression, dependency failures, additive/subtractive ordering, and
+open-profile rejection.
+
+## Fifth vertical slice: native feature workflow integration
+
+The interactive workflow now stores one native part history per editor tab.
+Finishing a sketch creates or updates a persistent Sketch feature instead of
+discarding the constraint document. FeatureManager selection is synchronized
+with a native PropertyManager definition, and Edit Definition reopens a sketch
+or edits an extrusion depth. Extruded Boss/Base and Extruded Cut commands use a
+selected sketch, validate a copied candidate history, and commit only after a
+successful rebuild. Suppress/Unsuppress follows the same transactional path.
+Generated OpenSCAD is isolated between explicit part-history markers so rebuilds
+replace only owned source while preserving user-authored code outside the block.
+
+The next part-feature increment adds saved native history, undo integration,
+end-condition and direction controls in a command PropertyManager, live geometry
+preview, and revolve, sweep, loft, fillet, chamfer, shell, draft, rib, pattern,
+mirror, and combine.
 
 ## Constraints that must remain explicit
 

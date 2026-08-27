@@ -48,6 +48,16 @@ void SketchEditorWidget::newSketch()
   update();
 }
 
+void SketchEditorWidget::setDocument(const OpenSCAD::Sketch::Document& documentValue)
+{
+  sketchDocument = documentValue;
+  clearTransientState();
+  activeTool = Tool::Select;
+  emit toolChanged(activeTool);
+  updateSolveStatus();
+  update();
+}
+
 void SketchEditorWidget::setTool(Tool toolValue)
 {
   activeTool = toolValue;
@@ -68,7 +78,7 @@ const OpenSCAD::Sketch::Document& SketchEditorWidget::document() const
 
 bool SketchEditorWidget::finishSketch()
 {
-  const auto source = sketchDocument.toOpenScadPolygon();
+  const auto source = sketchDocument.toOpenScadProfile();
   if (!source) {
     emit statusChanged(tr("Sketch contains no single closed profile"));
     return false;
@@ -79,22 +89,38 @@ bool SketchEditorWidget::finishSketch()
 
 bool SketchEditorWidget::dimensionSelected(QWidget *dialogParent)
 {
-  if (!selectedLine || *selectedLine >= sketchDocument.lines().size()) {
-    emit statusChanged(tr("Select a sketch line before adding a dimension"));
+  if (!selectedLine && !selectedCircle) {
+    emit statusChanged(tr("Select a sketch entity before adding a dimension"));
     return false;
   }
 
-  const auto& line = sketchDocument.lines()[*selectedLine];
-  const auto *start = sketchDocument.point(line.start);
-  const auto *end = sketchDocument.point(line.end);
-  const double currentLength = std::hypot(end->x - start->x, end->y - start->y);
+  double currentValue = 0.0;
+  QString valueLabel;
+  if (selectedCircle) {
+    const auto *circle = sketchDocument.circle(*selectedCircle);
+    if (!circle) return false;
+    currentValue = circle->radius;
+    valueLabel = tr("Radius:");
+  } else {
+    const auto& line = sketchDocument.lines()[*selectedLine];
+    const auto *start = sketchDocument.point(line.start);
+    const auto *end = sketchDocument.point(line.end);
+    currentValue = std::hypot(end->x - start->x, end->y - start->y);
+    valueLabel = tr("Length:");
+  }
   bool accepted = false;
   const double value = QInputDialog::getDouble(dialogParent ? dialogParent : this,
-                                                tr("Smart Dimension"), tr("Length:"),
-                                                currentLength, 0.000001, 1000000.0, 4, &accepted);
+                                                tr("Smart Dimension"), valueLabel,
+                                                currentValue, 0.000001, 1000000.0, 4, &accepted);
   if (!accepted) return false;
 
-  const auto constraint = sketchDocument.addDistance(line.start, line.end, value);
+  OpenSCAD::Sketch::ConstraintId constraint;
+  if (selectedCircle) {
+    constraint = sketchDocument.addRadius(*selectedCircle, value);
+  } else {
+    const auto& line = sketchDocument.lines()[*selectedLine];
+    constraint = sketchDocument.addDistance(line.start, line.end, value);
+  }
   const auto result = sketchDocument.solve();
   if (result.status == OpenSCAD::Sketch::SolveStatus::Conflicting) {
     sketchDocument.setConstraintActive(constraint, false);
@@ -111,13 +137,20 @@ bool SketchEditorWidget::dimensionSelected(QWidget *dialogParent)
 
 bool SketchEditorWidget::fixSelected()
 {
-  if (!selectedLine || *selectedLine >= sketchDocument.lines().size()) {
-    emit statusChanged(tr("Select a sketch line before adding a Fix relation"));
+  if (!selectedLine && !selectedCircle) {
+    emit statusChanged(tr("Select a sketch entity before adding a Fix relation"));
     return false;
   }
-  const auto& line = sketchDocument.lines()[*selectedLine];
-  sketchDocument.addFixed(line.start);
-  sketchDocument.addFixed(line.end);
+  if (selectedCircle) {
+    const auto *circle = sketchDocument.circle(*selectedCircle);
+    if (!circle) return false;
+    sketchDocument.addFixed(circle->center);
+    sketchDocument.addRadius(circle->id, circle->radius);
+  } else {
+    const auto& line = sketchDocument.lines()[*selectedLine];
+    sketchDocument.addFixed(line.start);
+    sketchDocument.addFixed(line.end);
+  }
   updateSolveStatus();
   update();
   return lastSolve.status != OpenSCAD::Sketch::SolveStatus::Conflicting;
@@ -152,6 +185,16 @@ void SketchEditorWidget::paintEvent(QPaintEvent *)
     painter.drawLine(toScreen(*start), toScreen(*end));
   }
 
+  for (const auto& circle : sketchDocument.circles()) {
+    const auto *center = sketchDocument.point(circle.center);
+    QColor color = fullyConstrained ? QColor(35, 35, 35) : QColor(25, 91, 190);
+    if (selectedCircle && *selectedCircle == circle.id) color = QColor(232, 133, 21);
+    painter.setPen(QPen(color, selectedCircle && *selectedCircle == circle.id ? 3.0 : 2.0));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawEllipse(toScreen(*center), circle.radius * pixelsPerUnit,
+                        circle.radius * pixelsPerUnit);
+  }
+
   painter.setPen(Qt::NoPen);
   painter.setBrush(QColor(20, 70, 145));
   for (const auto& point : sketchDocument.points()) painter.drawEllipse(toScreen(point), 3.5, 3.5);
@@ -161,6 +204,10 @@ void SketchEditorWidget::paintEvent(QPaintEvent *)
     painter.drawLine(toScreen(*sketchDocument.point(*pendingLineStart)), toScreen(cursorWorld));
   } else if (pendingRectangleCorner) {
     painter.drawRect(QRectF(toScreen(*pendingRectangleCorner), toScreen(cursorWorld)).normalized());
+  } else if (pendingCircleCenter) {
+    const QPointF center = toScreen(*pendingCircleCenter);
+    const double radius = QLineF(center, toScreen(cursorWorld)).length();
+    painter.drawEllipse(center, radius, radius);
   }
 }
 
@@ -175,8 +222,14 @@ void SketchEditorWidget::mousePressEvent(QMouseEvent *event)
 
   if (activeTool == Tool::Select) {
     selectedLine = nearbyLine(screenPoint);
-    emit statusChanged(selectedLine ? tr("Line selected — use Smart Dimension or Fix")
-                                    : tr("Select a sketch entity"));
+    if (selectedLine) {
+      selectedCircle.reset();
+    } else {
+      selectedCircle = nearbyCircle(screenPoint);
+    }
+    emit statusChanged(selectedLine || selectedCircle
+                         ? tr("Entity selected — use Smart Dimension or Fix")
+                         : tr("Select a sketch entity"));
   } else if (activeTool == Tool::Line) {
     const auto point = pointAtOrCreate(worldPoint);
     if (!pendingLineStart) {
@@ -191,6 +244,15 @@ void SketchEditorWidget::mousePressEvent(QMouseEvent *event)
     } else {
       createRectangle(*pendingRectangleCorner, worldPoint);
       pendingRectangleCorner.reset();
+      activeTool = Tool::Select;
+      emit toolChanged(activeTool);
+    }
+  } else if (activeTool == Tool::Circle) {
+    if (!pendingCircleCenter) {
+      pendingCircleCenter = worldPoint;
+    } else {
+      createCircle(*pendingCircleCenter, worldPoint);
+      pendingCircleCenter.reset();
       activeTool = Tool::Select;
       emit toolChanged(activeTool);
     }
@@ -267,6 +329,23 @@ std::optional<OpenSCAD::Sketch::LineId> SketchEditorWidget::nearbyLine(
   return bestLine;
 }
 
+std::optional<OpenSCAD::Sketch::CircleId> SketchEditorWidget::nearbyCircle(
+  const QPointF& screenPoint) const
+{
+  double bestDistance = LinePickPixels;
+  std::optional<OpenSCAD::Sketch::CircleId> bestCircle;
+  for (const auto& circle : sketchDocument.circles()) {
+    const auto *center = sketchDocument.point(circle.center);
+    const double distance =
+      std::abs(QLineF(screenPoint, toScreen(*center)).length() - circle.radius * pixelsPerUnit);
+    if (distance <= bestDistance) {
+      bestDistance = distance;
+      bestCircle = circle.id;
+    }
+  }
+  return bestCircle;
+}
+
 OpenSCAD::Sketch::PointId SketchEditorWidget::pointAtOrCreate(const QPointF& worldPoint)
 {
   if (const auto existing = nearbyPoint(worldPoint)) return *existing;
@@ -308,6 +387,18 @@ void SketchEditorWidget::createRectangle(const QPointF& first, const QPointF& se
   updateSolveStatus();
 }
 
+void SketchEditorWidget::createCircle(const QPointF& center, const QPointF& rim)
+{
+  const double radius = QLineF(center, rim).length();
+  if (radius <= 1e-9) {
+    emit statusChanged(tr("Circle requires a non-zero radius"));
+    return;
+  }
+  const auto centerPoint = pointAtOrCreate(center);
+  sketchDocument.addCircle(centerPoint, radius);
+  updateSolveStatus();
+}
+
 void SketchEditorWidget::updateSolveStatus()
 {
   lastSolve = sketchDocument.solve();
@@ -331,5 +422,7 @@ void SketchEditorWidget::clearTransientState()
 {
   pendingLineStart.reset();
   pendingRectangleCorner.reset();
+  pendingCircleCenter.reset();
   selectedLine.reset();
+  selectedCircle.reset();
 }

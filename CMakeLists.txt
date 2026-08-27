@@ -1029,6 +1029,8 @@ set(CORE_SOURCES
   src/core/NodeDumper.cc
   src/core/NodeVisitor.cc
   src/core/OffsetNode.cc
+  src/core/PartDocument.cc
+  src/core/PartDocument.h
   src/core/Parameters.cc
   src/core/ProjectionNode.cc
   src/core/RenderNode.cc

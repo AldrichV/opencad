@@ -25,6 +25,16 @@ QString displayName(const AbstractNode& node)
   return name;
 }
 
+QString partFeatureTypeName(OpenSCAD::Part::FeatureType type)
+{
+  switch (type) {
+  case OpenSCAD::Part::FeatureType::Sketch:      return QObject::tr("Sketch");
+  case OpenSCAD::Part::FeatureType::BossExtrude: return QObject::tr("Boss-Extrude");
+  case OpenSCAD::Part::FeatureType::CutExtrude:  return QObject::tr("Cut-Extrude");
+  }
+  return QObject::tr("Feature");
+}
+
 }  // namespace
 
 PropertyManagerDock::PropertyManagerDock(QWidget *parent) : Dock(parent)
@@ -76,19 +86,32 @@ PropertyManagerDock::PropertyManagerDock(QWidget *parent) : Dock(parent)
   setWidget(scrollArea);
 
   connect(editDefinitionButton, &QPushButton::clicked, this, [this]() {
-    if (currentNodeIndex >= 0) emit editDefinitionRequested(currentNodeIndex);
+    if (currentPartFeatureId) {
+      emit editPartFeatureRequested(*currentPartFeatureId);
+    } else if (currentNodeIndex >= 0) {
+      emit editDefinitionRequested(currentNodeIndex);
+    }
   });
 }
 
 void PropertyManagerDock::setModelRoot(const std::shared_ptr<AbstractNode>& root)
 {
   modelRoot = root;
+  partDocument = nullptr;
+  clearSelection();
+}
+
+void PropertyManagerDock::setPartDocument(const OpenSCAD::Part::Document *part)
+{
+  partDocument = part;
+  modelRoot.reset();
   clearSelection();
 }
 
 void PropertyManagerDock::clearSelection()
 {
   currentNodeIndex = -1;
+  currentPartFeatureId.reset();
   selectionTitle->setText(tr("No feature selected"));
   for (auto *label : valueLabels) label->setText(QStringLiteral("-"));
   editDefinitionButton->setEnabled(false);
@@ -109,6 +132,7 @@ void PropertyManagerDock::selectNode(int nodeIndex)
   }
 
   currentNodeIndex = nodeIndex;
+  currentPartFeatureId.reset();
   const QString nodeName = displayName(*node);
   selectionTitle->setText(nodeName);
   setField(tr("Type"), nodeName);
@@ -133,9 +157,61 @@ void PropertyManagerDock::selectNode(int nodeIndex)
   editDefinitionButton->setEnabled(hasSourceLocation);
 }
 
+void PropertyManagerDock::selectPartFeature(OpenSCAD::Part::FeatureId featureId)
+{
+  if (!partDocument) {
+    clearSelection();
+    return;
+  }
+  const auto *feature = partDocument->feature(featureId);
+  if (!feature) {
+    clearSelection();
+    return;
+  }
+
+  currentNodeIndex = -1;
+  currentPartFeatureId = featureId;
+  const QString featureName = QString::fromStdString(feature->name);
+  const QString typeName = partFeatureTypeName(feature->type);
+  selectionTitle->setText(featureName);
+  setField(tr("Type"), typeName);
+  setField(tr("Source"), tr("Native parametric part feature"));
+  setField(tr("Path"), tr("Part > %1").arg(featureName));
+  setField(tr("Node ID"), QString::number(featureId));
+
+  int dependentCount = 0;
+  for (const auto& candidate : partDocument->features())
+    if (candidate.profileFeature && *candidate.profileFeature == featureId) ++dependentCount;
+  setField(tr("Children"), QString::number(dependentCount));
+
+  if (feature->type == OpenSCAD::Part::FeatureType::Sketch) {
+    setField(tr("Definition"),
+             tr("%1 point(s), %2 line(s), %3 circle(s), %4 relation(s)")
+               .arg(feature->sketch.points().size())
+               .arg(feature->sketch.lines().size())
+               .arg(feature->sketch.circles().size())
+               .arg(feature->sketch.constraints().size()));
+  } else {
+    const QString endCondition = feature->extrude.endCondition == OpenSCAD::Part::EndCondition::Blind
+                                   ? tr("Blind")
+                                   : tr("Mid Plane");
+    setField(tr("Definition"),
+             tr("Depth: %1 mm; End condition: %2; Reverse direction: %3")
+               .arg(feature->extrude.depth)
+               .arg(endCondition)
+               .arg(feature->extrude.reverseDirection ? tr("Yes") : tr("No")));
+  }
+  editDefinitionButton->setEnabled(true);
+}
+
 int PropertyManagerDock::selectedNodeIndex() const
 {
   return currentNodeIndex;
+}
+
+std::optional<OpenSCAD::Part::FeatureId> PropertyManagerDock::selectedPartFeatureId() const
+{
+  return currentPartFeatureId;
 }
 
 QString PropertyManagerDock::fieldValue(const QString& fieldName) const

@@ -1,0 +1,33 @@
+{
+  "source": "Installed SOLIDWORKS 2025 SP5 automation API",
+  "revision": "33.5.0",
+  "workflow": [
+    "Create a new part from the installed Part.PRTDOT template",
+    "Create a 100 mm x 50 mm corner rectangle on the Top Plane",
+    "Create a 10 mm blind merged Boss-Extrude"
+  ],
+  "rectangleSegmentCount": 4,
+  "extrudeName": "Boss-Extrude1",
+  "extrudeType": "Extrusion",
+  "featureSequence": [
+    { "name": "Comments", "type": "CommentsFolder" },
+    { "name": "Favorites", "type": "FavoriteFolder" },
+    { "name": "History", "type": "HistoryFolder" },
+    { "name": "Selection Sets", "type": "SelectionSetFolder" },
+    { "name": "Sensors", "type": "SensorFolder" },
+    { "name": "Design Binder", "type": "DocsFolder" },
+    { "name": "Annotations", "type": "DetailCabinet" },
+    { "name": "Surface Bodies", "type": "SurfaceBodyFolder" },
+    { "name": "Solid Bodies", "type": "SolidBodyFolder" },
+    { "name": "Lights and Cameras", "type": "EnvFolder" },
+    { "name": "Markups", "type": "InkMarkupFolder" },
+    { "name": "Equations", "type": "EqnFolder" },
+    { "name": "Material <not specified>", "type": "MaterialFolder" },
+    { "name": "Front Plane", "type": "RefPlane" },
+    { "name": "Top Plane", "type": "RefPlane" },
+    { "name": "Right Plane", "type": "RefPlane" },
+    { "name": "Origin", "type": "OriginProfileFeature" },
+    { "name": "Sketch1", "type": "ProfileFeature" },
+    { "name": "Boss-Extrude1", "type": "Extrusion" }
+  ]
+}

@@ -8,5 +8,6 @@ class TestPropertyManager : public UXTest
 
 private slots:
   void reflectsSelectedEvaluatedFeature();
+  void reflectsSelectedParametricFeature();
   void rejectsUnknownNodeIdentifier();
 };

@@ -8,6 +8,8 @@ class TestSketchEditor : public UXTest
 
 private slots:
   void createsClosedRectangleProfile();
+  void createsCircularProfile();
+  void loadsPersistentSketchForEditing();
   void infersHorizontalLineRelation();
   void rejectsOpenProfile();
 };
