@@ -2,7 +2,10 @@
 #include <iostream>
 
 #include "TestMainWindow.h"
+#include "TestFeatureManager.h"
 #include "TestModuleCache.h"
+#include "TestPropertyManager.h"
+#include "TestSketchEditor.h"
 #include "TestTabManager.h"
 
 template <typename TestClass>
@@ -21,6 +24,9 @@ int runAllTest(MainWindow *window)
             << std::endl;
   totalTestFailures += runTests<TestTabManager>(window);
   totalTestFailures += runTests<TestMainWindow>(window);
+  totalTestFailures += runTests<TestFeatureManager>(window);
+  totalTestFailures += runTests<TestPropertyManager>(window);
+  totalTestFailures += runTests<TestSketchEditor>(window);
   totalTestFailures += runTests<TestModuleCache>(window);
   std::cout << "********************************** RESULTS *********************************"
             << std::endl;

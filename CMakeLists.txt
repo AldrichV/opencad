@@ -1036,6 +1036,8 @@ set(CORE_SOURCES
   src/core/RotateExtrudeNode.cc
   src/core/ScopeContext.cc
   src/core/Selection.cc
+  src/core/SketchDocument.cc
+  src/core/SketchDocument.h
   src/core/Settings.cc
   src/core/SourceFile.cc
   src/core/SourceFileCache.cc
@@ -1301,6 +1303,9 @@ set(GUI_SOURCES
   src/gui/Dock.cc
   src/gui/Editor.cc
   src/gui/ErrorLog.cc
+  src/gui/FeatureManagerDock.cc
+  src/gui/PropertyManagerDock.cc
+  src/gui/SketchEditorWidget.cc
   src/gui/EventFilter.h
   src/gui/Export3mfDialog.cc
   src/gui/ExportPdfDialog.cc
@@ -1380,6 +1385,9 @@ set(GUI_HEADERS
     src/gui/Dock.h
     src/gui/Editor.h
     src/gui/ErrorLog.h
+    src/gui/FeatureManagerDock.h
+    src/gui/PropertyManagerDock.h
+    src/gui/SketchEditorWidget.h
     src/gui/EventFilter.h
     src/gui/Export3mfDialog.h
     src/gui/ExportPdfDialog.h
@@ -1544,6 +1552,9 @@ if(ENABLE_GUI_TESTS)
     src/guitests/TestModuleCache.h
     src/guitests/TestTabManager.h
     src/guitests/TestMainWindow.h
+    src/guitests/TestFeatureManager.h
+    src/guitests/TestPropertyManager.h
+    src/guitests/TestSketchEditor.h
     src/guitests/UXTest.h
   )
 
@@ -1552,6 +1563,9 @@ if(ENABLE_GUI_TESTS)
     src/guitests/TestModuleCache.cc
     src/guitests/TestTabManager.cc
     src/guitests/TestMainWindow.cc
+    src/guitests/TestFeatureManager.cc
+    src/guitests/TestPropertyManager.cc
+    src/guitests/TestSketchEditor.cc
     src/guitests/UXTest.cc
   )
 

@@ -53,6 +53,10 @@ class Preferences;
 class ProgressWidget;
 class ThrownTogetherRenderer;
 class AIDock;
+class FeatureManagerDock;
+class PropertyManagerDock;
+class SketchEditorWidget;
+class QStackedWidget;
 
 #include "RenderStatistic.h"
 #include "core/Tree.h"
@@ -103,6 +107,18 @@ public:
   EditorInterface *activeEditor = nullptr;
   TabManager *tabManager;
   AIDock *aiDock;
+  FeatureManagerDock *featureManagerDock;
+  PropertyManagerDock *propertyManagerDock;
+  SketchEditorWidget *sketchEditorWidget;
+  QStackedWidget *workspaceStack;
+  QAction *sketchActionCreate;
+  QAction *sketchActionFinish;
+  QAction *sketchActionCancel;
+  QAction *sketchActionSelect;
+  QAction *sketchActionLine;
+  QAction *sketchActionRectangle;
+  QAction *sketchActionDimension;
+  QAction *sketchActionFix;
 
   std::shared_ptr<const Geometry> rootGeom;
   std::shared_ptr<Renderer> geomRenderer;
@@ -145,6 +161,11 @@ private:
   void setupConsole();
   void setupErrorLog();
   void setupEditor(const QStringList& filenames);
+  void setupFeatureManager();
+  void setupPropertyManager();
+  void setupSketchWorkbench();
+  void enterSketchMode();
+  void leaveSketchMode();
   void setupCustomizer();
   void setupAnimate();
   void setupFontList();

@@ -57,6 +57,8 @@
 #include <QScreen>
 #include <QSettings>  //Include QSettings for direct operations on settings arrays
 #include <QSignalMapper>
+#include <QStackedWidget>
+#include <QStyle>
 #include <QSoundEffect>
 #include <QSplitter>
 #include <QStatusBar>
@@ -123,6 +125,9 @@
 #include "gui/Dock.h"
 #include "gui/ai/AIDock.h"
 #include "gui/Editor.h"
+#include "gui/FeatureManagerDock.h"
+#include "gui/PropertyManagerDock.h"
+#include "gui/SketchEditorWidget.h"
 #include "gui/Export3mfDialog.h"
 #include "gui/ExportPdfDialog.h"
 #include "gui/ExportSvgDialog.h"
@@ -291,6 +296,8 @@ MainWindow::MainWindow(const QStringList& filenames) : rubberBandManager(this)
   setupStatusBar();
   setupAnimate();
   setupEditor(filenames);
+  setupFeatureManager();
+  setupPropertyManager();
   setupCustomizer();
   setupErrorLog();
   setupFontList();
@@ -299,6 +306,7 @@ MainWindow::MainWindow(const QStringList& filenames) : rubberBandManager(this)
   setupDocks();
 
   setup3DView();
+  setupSketchWorkbench();
   setupViewportControl();
   setupInput();
   setupPreferences();
@@ -544,6 +552,10 @@ void MainWindow::updateUndockMode(bool undockMode)
 {
   MainWindow::undockMode = undockMode;
   if (undockMode) {
+    featureManagerDock->setFeatures(featureManagerDock->features() |
+                                    QDockWidget::DockWidgetFloatable);
+    propertyManagerDock->setFeatures(propertyManagerDock->features() |
+                                     QDockWidget::DockWidgetFloatable);
     editorDock->setFeatures(editorDock->features() | QDockWidget::DockWidgetFloatable);
     consoleDock->setFeatures(consoleDock->features() | QDockWidget::DockWidgetFloatable);
     parameterDock->setFeatures(parameterDock->features() | QDockWidget::DockWidgetFloatable);
@@ -554,6 +566,18 @@ void MainWindow::updateUndockMode(bool undockMode)
     viewportControlDock->setFeatures(viewportControlDock->features() | QDockWidget::DockWidgetFloatable);
     aiDock->setFeatures(aiDock->features() | QDockWidget::DockWidgetFloatable);
   } else {
+    if (featureManagerDock->isFloating()) {
+      featureManagerDock->setFloating(false);
+    }
+    featureManagerDock->setFeatures(featureManagerDock->features() &
+                                    ~QDockWidget::DockWidgetFloatable);
+
+    if (propertyManagerDock->isFloating()) {
+      propertyManagerDock->setFloating(false);
+    }
+    propertyManagerDock->setFeatures(propertyManagerDock->features() &
+                                     ~QDockWidget::DockWidgetFloatable);
+
     if (editorDock->isFloating()) {
       editorDock->setFloating(false);
     }
@@ -975,6 +999,7 @@ void MainWindow::instantiateRoot()
 
   this->rootNode.reset();
   this->tree.setRoot(nullptr);
+  currentlySelectedObject = -1;
 
   const std::filesystem::path doc(activeEditor->filepath.toStdString());
   this->tree.setDocumentPath(doc.parent_path().string());
@@ -1029,6 +1054,12 @@ void MainWindow::instantiateRoot()
     LOG(" ");
     this->processEvents();
   }
+
+  const QFileInfo documentInfo(activeEditor->filepath);
+  featureManagerDock->rebuild(this->rootNode,
+                              documentInfo.fileName().isEmpty() ? _("Untitled Part")
+                                                                : documentInfo.fileName());
+  propertyManagerDock->setModelRoot(this->rootNode);
 }
 
 /*!
@@ -2285,12 +2316,13 @@ void MainWindow::setSelectionIndicatorStatus(EditorInterface *editor, int nodeIn
 void MainWindow::setSelection(int index)
 {
   assert(renderedEditor != nullptr);
-  if (currentlySelectedObject == index) return;
-
   std::deque<std::shared_ptr<const AbstractNode>> path;
   const std::shared_ptr<const AbstractNode> selected_node = rootNode->getNodeByID(index, path);
 
   if (!selected_node) return;
+  featureManagerDock->selectNode(index);
+  propertyManagerDock->selectNode(index);
+  if (currentlySelectedObject == index) return;
   if (!selected_node->modinst || selected_node->modinst->location().isNone()) {
     return;
   }
@@ -3762,6 +3794,133 @@ void MainWindow::setupInput()
 /**
  Set up glocal Dock widget handling.
  */
+void MainWindow::setupFeatureManager()
+{
+  featureManagerDock = new FeatureManagerDock(this);
+  addDockWidget(Qt::LeftDockWidgetArea, featureManagerDock);
+  splitDockWidget(featureManagerDock, editorDock, Qt::Vertical);
+  connect(featureManagerDock, &FeatureManagerDock::nodeActivated, this, &MainWindow::setSelection);
+}
+
+void MainWindow::setupPropertyManager()
+{
+  propertyManagerDock = new PropertyManagerDock(this);
+  addDockWidget(Qt::LeftDockWidgetArea, propertyManagerDock);
+  tabifyDockWidget(featureManagerDock, propertyManagerDock);
+  featureManagerDock->raise();
+  connect(propertyManagerDock, &PropertyManagerDock::editDefinitionRequested, this,
+          &MainWindow::setSelection);
+}
+
+void MainWindow::setupSketchWorkbench()
+{
+  const int viewIndex = verticalLayout_3->indexOf(qglview);
+  verticalLayout_3->removeWidget(qglview);
+  workspaceStack = new QStackedWidget(mainWidget);
+  workspaceStack->setObjectName("solidworksWorkspaceStack");
+  qglview->setParent(workspaceStack);
+  workspaceStack->addWidget(qglview);
+  sketchEditorWidget = new SketchEditorWidget(workspaceStack);
+  workspaceStack->addWidget(sketchEditorWidget);
+  verticalLayout_3->insertWidget(viewIndex, workspaceStack, 1);
+
+  sketchActionCreate = new QAction(_("Create Sketch"), this);
+  sketchActionCreate->setObjectName("sketchActionCreate");
+  sketchActionCreate->setShortcut(QKeySequence("Ctrl+Shift+S"));
+  sketchActionFinish = new QAction(_("Finish Sketch"), this);
+  sketchActionFinish->setObjectName("sketchActionFinish");
+  sketchActionCancel = new QAction(_("Cancel Sketch"), this);
+  sketchActionCancel->setObjectName("sketchActionCancel");
+  sketchActionSelect = new QAction(_("Select"), this);
+  sketchActionSelect->setObjectName("sketchActionSelect");
+  sketchActionSelect->setCheckable(true);
+  sketchActionLine = new QAction(_("Line"), this);
+  sketchActionLine->setObjectName("sketchActionLine");
+  sketchActionLine->setCheckable(true);
+  sketchActionRectangle = new QAction(_("Rectangle"), this);
+  sketchActionRectangle->setObjectName("sketchActionRectangle");
+  sketchActionRectangle->setCheckable(true);
+  sketchActionDimension = new QAction(_("Smart Dimension"), this);
+  sketchActionDimension->setObjectName("sketchActionDimension");
+  sketchActionFix = new QAction(_("Fix"), this);
+  sketchActionFix->setObjectName("sketchActionFix");
+
+  sketchActionCreate->setIcon(style()->standardIcon(QStyle::SP_FileDialogNewFolder));
+  sketchActionFinish->setIcon(style()->standardIcon(QStyle::SP_DialogApplyButton));
+  sketchActionCancel->setIcon(style()->standardIcon(QStyle::SP_DialogCancelButton));
+  sketchActionSelect->setIcon(style()->standardIcon(QStyle::SP_ArrowForward));
+  sketchActionLine->setIcon(style()->standardIcon(QStyle::SP_FileIcon));
+  sketchActionRectangle->setIcon(style()->standardIcon(QStyle::SP_DirIcon));
+  sketchActionDimension->setIcon(style()->standardIcon(QStyle::SP_FileDialogDetailedView));
+  sketchActionFix->setIcon(style()->standardIcon(QStyle::SP_DialogSaveButton));
+
+  auto *toolGroup = new QActionGroup(this);
+  toolGroup->setExclusive(true);
+  toolGroup->addAction(sketchActionSelect);
+  toolGroup->addAction(sketchActionLine);
+  toolGroup->addAction(sketchActionRectangle);
+  sketchActionLine->setChecked(true);
+
+  const QList<QAction *> sketchActions{sketchActionCreate, sketchActionFinish, sketchActionCancel,
+                                       sketchActionSelect, sketchActionLine, sketchActionRectangle,
+                                       sketchActionDimension, sketchActionFix};
+  menu_Design->insertActions(designActionAutoReload, sketchActions);
+  menu_Design->insertSeparator(designActionAutoReload);
+  viewerToolBar->insertActions(viewerToolBar->actions().front(), sketchActions);
+  viewerToolBar->insertSeparator(viewerToolBar->actions().at(sketchActions.size()));
+
+  connect(sketchActionCreate, &QAction::triggered, this, &MainWindow::enterSketchMode);
+  connect(sketchActionFinish, &QAction::triggered, sketchEditorWidget,
+          &SketchEditorWidget::finishSketch);
+  connect(sketchActionCancel, &QAction::triggered, this, &MainWindow::leaveSketchMode);
+  connect(sketchActionSelect, &QAction::triggered, this,
+          [this]() { sketchEditorWidget->setTool(SketchEditorWidget::Tool::Select); });
+  connect(sketchActionLine, &QAction::triggered, this,
+          [this]() { sketchEditorWidget->setTool(SketchEditorWidget::Tool::Line); });
+  connect(sketchActionRectangle, &QAction::triggered, this,
+          [this]() { sketchEditorWidget->setTool(SketchEditorWidget::Tool::Rectangle); });
+  connect(sketchActionDimension, &QAction::triggered, this,
+          [this]() { sketchEditorWidget->dimensionSelected(this); });
+  connect(sketchActionFix, &QAction::triggered, sketchEditorWidget, &SketchEditorWidget::fixSelected);
+  connect(sketchEditorWidget, &SketchEditorWidget::toolChanged, this,
+          [this](SketchEditorWidget::Tool tool) {
+            sketchActionSelect->setChecked(tool == SketchEditorWidget::Tool::Select);
+            sketchActionLine->setChecked(tool == SketchEditorWidget::Tool::Line);
+            sketchActionRectangle->setChecked(tool == SketchEditorWidget::Tool::Rectangle);
+          });
+  connect(sketchEditorWidget, &SketchEditorWidget::statusChanged, this,
+          [this](const QString& status) { statusBar()->showMessage(status); });
+  connect(sketchEditorWidget, &SketchEditorWidget::profileReady, this,
+          [this](const QString& source) {
+            activeEditor->insert(QStringLiteral("\n") + source + QStringLiteral("\n"));
+            leaveSketchMode();
+            designActionPreview->trigger();
+          });
+
+  leaveSketchMode();
+}
+
+void MainWindow::enterSketchMode()
+{
+  sketchEditorWidget->newSketch();
+  workspaceStack->setCurrentWidget(sketchEditorWidget);
+  sketchEditorWidget->setFocus();
+  sketchActionCreate->setEnabled(false);
+  for (auto *action : {sketchActionFinish, sketchActionCancel, sketchActionSelect, sketchActionLine,
+                       sketchActionRectangle, sketchActionDimension, sketchActionFix})
+    action->setEnabled(true);
+}
+
+void MainWindow::leaveSketchMode()
+{
+  workspaceStack->setCurrentWidget(qglview);
+  sketchActionCreate->setEnabled(true);
+  for (auto *action : {sketchActionFinish, sketchActionCancel, sketchActionSelect, sketchActionLine,
+                       sketchActionRectangle, sketchActionDimension, sketchActionFix})
+    action->setEnabled(false);
+  statusBar()->clearMessage();
+}
+
 void MainWindow::setupDocks()
 {
   setCorner(Qt::TopLeftCorner, Qt::LeftDockWidgetArea);
@@ -3771,6 +3930,8 @@ void MainWindow::setupDocks()
 
   // clang-format off
   docks = {
+    {featureManagerDock, _("&FeatureManager")},
+    {propertyManagerDock, _("&PropertyManager")},
     {editorDock, _("&Editor")},
     {consoleDock, _("&Console")},
     {parameterDock, _("C&ustomizer")},
